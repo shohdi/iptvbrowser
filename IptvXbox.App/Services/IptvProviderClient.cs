@@ -19,10 +19,10 @@ namespace IptvXbox.App.Services
 
     public sealed class IptvProviderClient
     {
-        private static readonly HttpClient SharedClient = CreateClient();
+        private static readonly Lazy<HttpClient> SharedClient = new Lazy<HttpClient>(CreateClient);
         private readonly HttpClient _client;
 
-        public IptvProviderClient() : this(SharedClient) { }
+        public IptvProviderClient() : this(SharedClient.Value) { }
 
         internal IptvProviderClient(HttpClient client)
         {
@@ -31,11 +31,16 @@ namespace IptvXbox.App.Services
 
         private static HttpClient CreateClient()
         {
-            var handler = new HttpClientHandler
+            // UWP's default HTTP filter can abandon a slow TCP connection after only a few seconds.
+            var timeout = TimeSpan.FromSeconds(90);
+            var handler = new WinHttpHandler
             {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                SendTimeout = timeout,
+                ReceiveHeadersTimeout = timeout,
+                ReceiveDataTimeout = timeout
             };
-            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
+            var client = new HttpClient(handler) { Timeout = timeout };
             client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
             client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json,text/html,*/*");
             return client;
@@ -47,14 +52,14 @@ namespace IptvXbox.App.Services
         {
             string api = BuildApiUrl(server, username, password);
             reportStatus?.Invoke("Checking account…");
-            JObject account = await GetJsonAsync<JObject>(api, "Login", cancellationToken);
+            JObject account = await GetJsonAsync<JObject>(api, "Login", cancellationToken, reportStatus);
             ValidateAccount(account);
 
             // Reuse the connection and release each response before downloading the next large section.
             async Task<List<T>> LoadAsync<T>(string action, string section)
             {
                 reportStatus?.Invoke($"Signed in. Loading {section}…");
-                return await GetJsonAsync<List<T>>($"{api}&action={action}", $"Loading {section}", cancellationToken);
+                return await GetJsonAsync<List<T>>($"{api}&action={action}", $"Loading {section}", cancellationToken, reportStatus);
             }
 
             var catalog = new CatalogResponse
@@ -131,11 +136,12 @@ namespace IptvXbox.App.Services
             return $"{baseUrl}/series/{username}/{password}/{episode.Id}.{extension}";
         }
 
-        private async Task<T> GetJsonAsync<T>(string url, string operation, CancellationToken token) where T : class
+        private async Task<T> GetJsonAsync<T>(string url, string operation, CancellationToken token,
+            Action<string> reportStatus = null) where T : class
         {
             using (var data = new MemoryStream())
             {
-                await DownloadAsync(url, operation, data, token).ConfigureAwait(false);
+                await DownloadAsync(url, operation, data, token, reportStatus).ConfigureAwait(false);
                 return await Task.Run(() =>
                 {
                     data.Position = 0;
@@ -157,48 +163,69 @@ namespace IptvXbox.App.Services
             }
         }
 
-        private async Task DownloadAsync(string url, string operation, Stream destination, CancellationToken token)
+        private async Task DownloadAsync(string url, string operation, Stream destination, CancellationToken token,
+            Action<string> reportStatus)
         {
-            // On UWP the default response buffering can stop observing cancellation after headers.
+            // One deadline covers connection attempts, backoff and all response bytes.
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 deadline.CancelAfter(_client.Timeout);
+                int retrySeconds = 1;
                 try
                 {
-                    using (HttpResponseMessage response = await _client.GetAsync(
-                        url, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false))
-                    using (deadline.Token.Register(response.Dispose))
+                    while (true)
                     {
-                        if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                        deadline.Token.ThrowIfCancellationRequested();
+                        try
                         {
-                            throw new ProviderException($"{operation} failed. The server denied access (HTTP {(int)response.StatusCode}). Check your credentials and account status.");
+                            // Never append a retry to a partially downloaded JSON document.
+                            destination.SetLength(0);
+                            await DownloadOnceAsync(url, operation, destination, deadline.Token);
+                            return;
                         }
-
-                        if (response.StatusCode == HttpStatusCode.RequestTimeout || response.StatusCode == HttpStatusCode.GatewayTimeout)
+                        catch (Exception ex) when (ex is HttpRequestException || ex is IOException || ex is OperationCanceledException)
                         {
-                            throw new TimeoutException($"{operation} timed out on the server (HTTP {(int)response.StatusCode}). Please try again.");
-                        }
-
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            throw new ProviderException($"{operation} failed. The server returned HTTP {(int)response.StatusCode}.");
-                        }
-
-                        using (Stream body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                        {
-                            await body.CopyToAsync(destination, 81920, deadline.Token).ConfigureAwait(false);
                             deadline.Token.ThrowIfCancellationRequested();
+                            reportStatus?.Invoke($"{operation} interrupted. Retrying in {retrySeconds} s…");
+                            await Task.Delay(TimeSpan.FromSeconds(retrySeconds), deadline.Token);
+                            retrySeconds = Math.Min(retrySeconds * 2, 8);
+                            reportStatus?.Invoke($"{operation} — reconnecting…");
                         }
                     }
                 }
-                catch (Exception ex) when (deadline.IsCancellationRequested || ex is OperationCanceledException)
+                catch (Exception) when (deadline.IsCancellationRequested)
                 {
                     token.ThrowIfCancellationRequested();
                     throw new TimeoutException($"{operation} timed out after {_client.Timeout.TotalSeconds:0} seconds. Check the server and try again.");
                 }
-                catch (Exception ex) when (ex is HttpRequestException || ex is IOException)
+            }
+        }
+
+        private async Task DownloadOnceAsync(string url, string operation, Stream destination, CancellationToken token)
+        {
+            using (HttpResponseMessage response = await _client.GetAsync(
+                url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
+            using (token.Register(response.Dispose))
+            {
+                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
                 {
-                    throw new ProviderException($"{operation} failed. Could not reach the IPTV server. Check the address, port, and network connection.");
+                    throw new ProviderException($"{operation} failed. The server denied access (HTTP {(int)response.StatusCode}). Check your credentials and account status.");
+                }
+
+                if (response.StatusCode == HttpStatusCode.RequestTimeout || response.StatusCode == HttpStatusCode.GatewayTimeout)
+                {
+                    throw new TimeoutException($"{operation} timed out on the server (HTTP {(int)response.StatusCode}). Please try again.");
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new ProviderException($"{operation} failed. The server returned HTTP {(int)response.StatusCode}.");
+                }
+
+                using (Stream body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                {
+                    await body.CopyToAsync(destination, 81920, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                 }
             }
         }

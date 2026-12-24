@@ -125,6 +125,7 @@
     <PackageReference Include="LibVLCSharp" Version="3.6.1" />
     <PackageReference Include="Microsoft.NETCore.UniversalWindowsPlatform" Version="6.2.14" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.Net.Http.WinHttpHandler" Version="6.0.1" />
     <PackageReference Include="VideoLAN.LibVLC.UWP" Version="3.3.2" />
   </ItemGroup>
   <ItemGroup>

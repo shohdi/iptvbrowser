@@ -2,6 +2,8 @@
 using IptvXbox.App.Services;
 using Newtonsoft.Json;
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
 using System.Web;
 
 const string server = "https://provider.invalid:8080/";
@@ -24,35 +26,73 @@ foreach (object auth in new object[] { 1, "1" })
           catalog.Series.Single().SeriesId == 33, "Incomplete catalog");
 }
 
-await ExpectFailure<InvalidOperationException>("""{"user_info":{"auth":0,"message":"dummy"}}""", "username and password");
-await ExpectFailure<InvalidOperationException>("""{"user_info":{"auth":"1","status":"Expired"}}""", "expired");
-await ExpectFailure<InvalidOperationException>("<html>dummy</html>", "invalid data");
-await ExpectFailure<TimeoutException>(null, "timed out");
-await ExpectFailure<TimeoutException>(null, "timed out", stallBody: true);
+await ExpectFailure<InvalidOperationException>(new FakeProvider("""{"user_info":{"auth":0,"message":"dummy"}}"""), "username and password");
+await ExpectFailure<InvalidOperationException>(new FakeProvider("""{"user_info":{"auth":"1","status":"Expired"}}"""), "expired");
+await ExpectFailure<InvalidOperationException>(new FakeProvider("<html>dummy</html>"), "invalid data");
+await ExpectFailure<InvalidOperationException>(new FakeProvider(null)
+{
+    OnRequest = _ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+}, "401");
+await ExpectFailure<TimeoutException>(new FakeProvider(null), "timed out");
+await ExpectFailure<TimeoutException>(new FakeProvider(null, stallBody: true), "timed out");
 using (var cancel = new CancellationTokenSource())
 {
-    await ExpectFailure<OperationCanceledException>(null, "", cancel);
+    await ExpectFailure<OperationCanceledException>(new FakeProvider(null), "", cancel);
 }
-Console.WriteLine("Provider login, catalog, error, timeout and cancellation checks passed.");
-
-async Task ExpectFailure<T>(string body, string message, CancellationTokenSource cancel = null, bool stallBody = false) where T : Exception
+using (var cancel = new CancellationTokenSource())
 {
-    var handler = new FakeProvider(body, stallBody);
-    using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(1) };
+    await ExpectFailure<OperationCanceledException>(Unreachable(), "", cancel);
+}
+await Task.WhenAll(RecoverFromDisconnects(), ExpectFailure<TimeoutException>(Unreachable(), "timed out", expectRetries: true));
+Console.WriteLine("Provider login, catalog, errors, retries, timeout and cancellation checks passed.");
+
+static FakeProvider Unreachable() => new(null)
+{
+    OnRequest = _ => throw new HttpRequestException("dummy transport error")
+};
+
+async Task RecoverFromDisconnects()
+{
+    var handler = new FakeProvider("""{"user_info":{"auth":1}}""")
+    {
+        OnRequest = n => n switch
+        {
+            1 => throw new HttpRequestException("Connection reset"),
+            2 => new HttpResponseMessage { Content = new StreamContent(new InterruptedBody()) },
+            _ => null
+        }
+    };
+    using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+    var catalog = await new IptvProviderClient(http).FetchCatalogAsync(server, user, password, default)
+        .WaitAsync(TimeSpan.FromSeconds(10));
+    Check(handler.Requests.Count == 9 && handler.Requests.Take(3).Distinct().Count() == 1 &&
+          catalog.Live.Single().StreamId == 11, "Expected two retries followed by a clean login and catalog");
+}
+
+async Task ExpectFailure<T>(FakeProvider handler, string message, CancellationTokenSource cancel = null, bool expectRetries = false) where T : Exception
+{
+    using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(expectRetries ? 2.5 : 1) };
+    var elapsed = Stopwatch.StartNew();
     var pending = new IptvProviderClient(http).FetchCatalogAsync(server, user, password, cancel?.Token ?? default);
     if (cancel != null)
     {
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(100); // An immediate transport failure should now be waiting to retry.
+        Check(!pending.IsCompleted, "Request finished before cancellation");
         cancel.Cancel();
     }
-    Check(await Task.WhenAny(pending, Task.Delay(5000)) == pending, "Provider did not stop promptly");
+    Check(await Task.WhenAny(pending, Task.Delay(cancel == null ? 4000 : 700)) == pending, "Provider did not stop promptly");
     try
     {
         await pending;
     }
     catch (T error)
     {
-        Check(handler.Requests.Count == 1, "Catalog requested despite failed login");
+        Check(handler.Requests.All(uri => !uri.Query.Contains("action=")), "Catalog requested despite failed login");
+        if (expectRetries)
+            Check(handler.Requests.Count >= 2 && elapsed.Elapsed.TotalSeconds >= 2.3, "Retry budget ended too early");
+        else
+            Check(handler.Requests.Count == 1, "Unexpected retry");
         Check(error.Message.Contains(message), "Unexpected error message");
         Check(!string.IsNullOrWhiteSpace(error.Message) && !error.Message.Contains("dummy") &&
               !error.Message.Contains("fake") && !error.Message.Contains("player_api.php"), "Unsafe or empty error");
@@ -68,6 +108,7 @@ static void Check(bool condition, string message)
 
 sealed class FakeProvider(string accountBody, bool stallBody = false) : HttpMessageHandler
 {
+    public Func<int, HttpResponseMessage> OnRequest { get; init; }
     public ConcurrentQueue<Uri> Requests { get; } = new();
     public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -75,6 +116,7 @@ sealed class FakeProvider(string accountBody, bool stallBody = false) : HttpMess
     {
         Requests.Enqueue(request.RequestUri);
         Started.TrySetResult();
+        if (OnRequest?.Invoke(Requests.Count) is { } reply) return reply;
         if (stallBody) return new HttpResponseMessage { Content = new StreamContent(new StalledBody()) };
         if (accountBody == null) await Task.Delay(Timeout.Infinite, token);
         string body = HttpUtility.ParseQueryString(request.RequestUri.Query)["action"] switch
@@ -87,6 +129,15 @@ sealed class FakeProvider(string accountBody, bool stallBody = false) : HttpMess
             _ => throw new Exception("Unexpected API action")
         };
         return new HttpResponseMessage { Content = new StringContent(body) };
+    }
+}
+
+sealed class InterruptedBody : MemoryStream
+{
+    public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken token)
+    {
+        destination.Write(Enumerable.Repeat((byte)'{', 128).ToArray());
+        throw new IOException("Connection lost after a partial response");
     }
 }
 

@@ -19,6 +19,6 @@ This repository now includes a native C# UWP app in `IptvXbox.App` that:
 
 ## Login and troubleshooting
 
-Enter the Xtream server address including the scheme and port, then choose **Refresh API**. The app checks the account before downloading each catalog section. Each request has a 90-second timeout. **Cancel** stops the refresh. If the refresh fails, the last successfully loaded catalog and its connection stay available.
+Enter the Xtream server address including the scheme and port, then choose **Refresh API**. The app checks the account before downloading each catalog section. Each request gets 90 seconds in total, including retries after connection failures. The app reports rejected credentials immediately. **Cancel** stops the refresh. If the refresh fails, the last successfully loaded catalog and its connection stay available.
 
 To run the offline provider tests with the .NET 9 SDK, use `dotnet run --project tests/ProviderTests.csproj` from the repository root. The tests use a simulated provider and require no IPTV account.
