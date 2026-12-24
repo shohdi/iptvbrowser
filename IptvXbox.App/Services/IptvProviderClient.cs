@@ -1,61 +1,110 @@
 using IptvXbox.App.Models;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace IptvXbox.App.Services
 {
+    // Only display messages we constructed ourselves. Provider bodies and URLs can contain credentials.
+    internal sealed class ProviderException : InvalidOperationException
+    {
+        public ProviderException(string message) : base(message) { }
+    }
+
     public sealed class IptvProviderClient
     {
-        private static readonly HttpClient Client = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(20)
-        };
+        private static readonly HttpClient SharedClient = CreateClient();
+        private readonly HttpClient _client;
 
-        public IptvProviderClient()
+        public IptvProviderClient() : this(SharedClient) { }
+
+        internal IptvProviderClient(HttpClient client)
         {
-            if (!Client.DefaultRequestHeaders.Contains("User-Agent"))
+            _client = client;
+        }
+
+        private static HttpClient CreateClient()
+        {
+            var handler = new HttpClientHandler
             {
-                Client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
-                Client.DefaultRequestHeaders.TryAddWithoutValidation("accept", "application/json,text/html,*/*");
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json,text/html,*/*");
+            return client;
+        }
+
+        public async Task<CatalogResponse> FetchCatalogAsync(
+            string server, string username, string password, CancellationToken cancellationToken,
+            Action<string> reportStatus = null)
+        {
+            string api = BuildApiUrl(server, username, password);
+            reportStatus?.Invoke("Checking account…");
+            JObject account = await GetJsonAsync<JObject>(api, "Login", cancellationToken);
+            ValidateAccount(account);
+
+            // Reuse the connection and release each response before downloading the next large section.
+            async Task<List<T>> LoadAsync<T>(string action, string section)
+            {
+                reportStatus?.Invoke($"Signed in. Loading {section}…");
+                return await GetJsonAsync<List<T>>($"{api}&action={action}", $"Loading {section}", cancellationToken);
+            }
+
+            var catalog = new CatalogResponse
+            {
+                LiveCategories = await LoadAsync<CategoryItem>("get_live_categories", "live TV categories"),
+                Live = await LoadAsync<LiveStreamItem>("get_live_streams", "live channels"),
+                VodCategories = await LoadAsync<CategoryItem>("get_vod_categories", "movie categories"),
+                Movies = await LoadAsync<MovieItem>("get_vod_streams", "movies"),
+                SeriesCategories = await LoadAsync<CategoryItem>("get_series_categories", "series categories"),
+                Series = await LoadAsync<SeriesItem>("get_series", "series")
+            };
+
+            if (catalog.Live.Count == 0 && catalog.Movies.Count == 0 && catalog.Series.Count == 0)
+            {
+                throw new ProviderException("Signed in, but the server returned no channels, movies, or series.");
+            }
+
+            return catalog;
+        }
+
+        private static void ValidateAccount(JObject account)
+        {
+            var info = account["user_info"] as JObject;
+            string status = info?["status"]?.ToString().Trim().ToLowerInvariant();
+            string auth = info?["auth"]?.ToString();
+            if (status == "expired" || status == "disabled" || status == "banned")
+            {
+                throw new ProviderException($"Login failed. This account is {status}. Contact your IPTV provider.");
+            }
+
+            if (auth == "0" || string.Equals(auth, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ProviderException("Login failed. Check your username and password.");
+            }
+
+            if (auth != "1" && !string.Equals(auth, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ProviderException("The server did not return a valid login response. Check the Xtream server address.");
+            }
+
+            if (!string.IsNullOrEmpty(status) && status != "active")
+            {
+                throw new ProviderException("Login failed. The account is not active. Contact your IPTV provider.");
             }
         }
 
-        public async Task<CatalogResponse> FetchCatalogAsync(string server, string username, string password, CancellationToken cancellationToken)
+        public Task<SeriesInfoResponse> FetchSeriesInfoAsync(string server, string username, string password, long seriesId, CancellationToken cancellationToken)
         {
-            string baseUrl = NormalizeServer(server);
-            var tasks = new Dictionary<string, Task<string>>
-            {
-                ["live_categories"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_live_categories", cancellationToken),
-                ["live"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_live_streams", cancellationToken),
-                ["vod_categories"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_vod_categories", cancellationToken),
-                ["movies"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_vod_streams", cancellationToken),
-                ["series_categories"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_series_categories", cancellationToken),
-                ["series"] = GetJsonAsync($"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_series", cancellationToken),
-            };
-
-            await Task.WhenAll(tasks.Values);
-
-            return new CatalogResponse
-            {
-                LiveCategories = JsonConvert.DeserializeObject<List<CategoryItem>>(tasks["live_categories"].Result) ?? new List<CategoryItem>(),
-                Live = JsonConvert.DeserializeObject<List<LiveStreamItem>>(tasks["live"].Result) ?? new List<LiveStreamItem>(),
-                VodCategories = JsonConvert.DeserializeObject<List<CategoryItem>>(tasks["vod_categories"].Result) ?? new List<CategoryItem>(),
-                Movies = JsonConvert.DeserializeObject<List<MovieItem>>(tasks["movies"].Result) ?? new List<MovieItem>(),
-                SeriesCategories = JsonConvert.DeserializeObject<List<CategoryItem>>(tasks["series_categories"].Result) ?? new List<CategoryItem>(),
-                Series = JsonConvert.DeserializeObject<List<SeriesItem>>(tasks["series"].Result) ?? new List<SeriesItem>(),
-            };
-        }
-
-        public async Task<SeriesInfoResponse> FetchSeriesInfoAsync(string server, string username, string password, long seriesId, CancellationToken cancellationToken)
-        {
-            string baseUrl = NormalizeServer(server);
-            string url = $"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}&action=get_series_info&series_id={seriesId}";
-            string json = await GetJsonAsync(url, cancellationToken);
-            return JsonConvert.DeserializeObject<SeriesInfoResponse>(json) ?? new SeriesInfoResponse();
+            string url = $"{BuildApiUrl(server, username, password)}&action=get_series_info&series_id={seriesId}";
+            return GetJsonAsync<SeriesInfoResponse>(url, "Loading episodes", cancellationToken);
         }
 
         public string BuildStreamUrl(string server, string username, string password, CatalogItem item)
@@ -82,21 +131,94 @@ namespace IptvXbox.App.Services
             return $"{baseUrl}/series/{username}/{password}/{episode.Id}.{extension}";
         }
 
-        private static async Task<string> GetJsonAsync(string url, CancellationToken cancellationToken)
+        private async Task<T> GetJsonAsync<T>(string url, string operation, CancellationToken token) where T : class
         {
-            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
-            using (HttpResponseMessage response = await Client.SendAsync(request, cancellationToken))
+            using (var data = new MemoryStream())
             {
-                response.EnsureSuccessStatusCode();
-                return await response.Content.ReadAsStringAsync();
+                await DownloadAsync(url, operation, data, token).ConfigureAwait(false);
+                return await Task.Run(() =>
+                {
+                    data.Position = 0;
+                    try
+                    {
+                        using (var reader = new JsonTextReader(new StreamReader(data)))
+                        {
+                            var serializer = new JsonSerializer { CheckAdditionalContent = true };
+                            T result = serializer.Deserialize<T>(reader);
+                            token.ThrowIfCancellationRequested();
+                            return result ?? throw new JsonException();
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        throw new ProviderException($"{operation} failed. The server returned invalid data. Check the Xtream server address.");
+                    }
+                }, token).ConfigureAwait(false);
             }
+        }
+
+        private async Task DownloadAsync(string url, string operation, Stream destination, CancellationToken token)
+        {
+            // On UWP the default response buffering can stop observing cancellation after headers.
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                deadline.CancelAfter(_client.Timeout);
+                try
+                {
+                    using (HttpResponseMessage response = await _client.GetAsync(
+                        url, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false))
+                    using (deadline.Token.Register(response.Dispose))
+                    {
+                        if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                        {
+                            throw new ProviderException($"{operation} failed. The server denied access (HTTP {(int)response.StatusCode}). Check your credentials and account status.");
+                        }
+
+                        if (response.StatusCode == HttpStatusCode.RequestTimeout || response.StatusCode == HttpStatusCode.GatewayTimeout)
+                        {
+                            throw new TimeoutException($"{operation} timed out on the server (HTTP {(int)response.StatusCode}). Please try again.");
+                        }
+
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            throw new ProviderException($"{operation} failed. The server returned HTTP {(int)response.StatusCode}.");
+                        }
+
+                        using (Stream body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                        {
+                            await body.CopyToAsync(destination, 81920, deadline.Token).ConfigureAwait(false);
+                            deadline.Token.ThrowIfCancellationRequested();
+                        }
+                    }
+                }
+                catch (Exception ex) when (deadline.IsCancellationRequested || ex is OperationCanceledException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new TimeoutException($"{operation} timed out after {_client.Timeout.TotalSeconds:0} seconds. Check the server and try again.");
+                }
+                catch (Exception ex) when (ex is HttpRequestException || ex is IOException)
+                {
+                    throw new ProviderException($"{operation} failed. Could not reach the IPTV server. Check the address, port, and network connection.");
+                }
+            }
+        }
+
+        private static string BuildApiUrl(string server, string username, string password)
+        {
+            string baseUrl = NormalizeServer(server);
+            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            {
+                throw new ProviderException("Enter a server address such as http://server:8080 or https://server.");
+            }
+
+            return $"{baseUrl}/player_api.php?username={Uri.EscapeDataString(username)}&password={Uri.EscapeDataString(password)}";
         }
 
         internal static string NormalizeServer(string server)
         {
-            string normalized = (server ?? string.Empty).Trim();
-            normalized = normalized.Replace("https://", "http://");
-            return normalized.TrimEnd('/');
+            return (server ?? string.Empty).Trim().TrimEnd('/');
         }
     }
 }

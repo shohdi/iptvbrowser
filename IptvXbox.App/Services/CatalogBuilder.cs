@@ -3,12 +3,13 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace IptvXbox.App.Services
 {
     public static class CatalogBuilder
     {
-        public static List<CatalogItem> Build(CatalogResponse response)
+        public static List<CatalogItem> Build(CatalogResponse response, CancellationToken token = default)
         {
             var liveCategories = response.LiveCategories.ToDictionary(category => category.CategoryId ?? string.Empty, category => category.CategoryName ?? "Live");
             var movieCategories = response.VodCategories.ToDictionary(category => category.CategoryId ?? string.Empty, category => category.CategoryName ?? "Movies");
@@ -20,6 +21,7 @@ namespace IptvXbox.App.Services
             {
                 foreach (LiveStreamItem stream in response.Live)
                 {
+                    token.ThrowIfCancellationRequested();
                     string category = ResolveCategory(liveCategories, stream.CategoryId, "Live");
                     items.Add(CreateItem(stream.Name, category, "Live", stream.StreamId, 0, stream.StreamIcon, stream.ContainerExtension));
                 }
@@ -29,6 +31,7 @@ namespace IptvXbox.App.Services
             {
                 foreach (MovieItem movie in response.Movies)
                 {
+                    token.ThrowIfCancellationRequested();
                     string category = ResolveCategory(movieCategories, movie.CategoryId, "Movies");
                     items.Add(CreateItem(movie.Name, category, "Movie", movie.StreamId, 0, movie.StreamIcon, movie.ContainerExtension));
                 }
@@ -38,6 +41,7 @@ namespace IptvXbox.App.Services
             {
                 foreach (SeriesItem series in response.Series)
                 {
+                    token.ThrowIfCancellationRequested();
                     string category = ResolveCategory(seriesCategories, series.CategoryId, "Series");
                     string subtitle = string.IsNullOrWhiteSpace(series.Plot) ? $"Series - {category}" : $"Series - {category} - {series.Plot}";
                     items.Add(CreateItem(series.Name, category, "Series", 0, series.SeriesId, series.Cover, "mp4", subtitle));

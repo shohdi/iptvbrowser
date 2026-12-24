@@ -36,11 +36,13 @@
                         <PasswordBox x:Name="PasswordTextBox" Header="Password" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
-                            <Button Content="Refresh API" Click="RefreshApiButton_Click" />
-                            <Button Content="Load channels.json" Click="LoadLocalFileButton_Click" />
+                            <Button x:Name="RefreshApiButton" Content="Refresh API" Click="RefreshApiButton_Click" />
+                            <Button x:Name="LoadLocalFileButton" Content="Load channels.json" Click="LoadLocalFileButton_Click" />
                         </StackPanel>
 
-                        <TextBlock x:Name="StatusTextBlock" TextWrapping="WrapWholeWords" />
+                        <ProgressBar x:Name="LoadProgress" Visibility="Collapsed" />
+                        <TextBlock x:Name="StatusTextBlock" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                 </Border>
 
@@ -49,9 +51,9 @@
                         Background="{StaticResource SurfaceBrush}"
                         CornerRadius="20">
                     <StackPanel Spacing="16">
-                        <TextBlock Text="What changed" FontSize="22" FontWeight="SemiBold" />
-                        <TextBlock Text="Page 1 is now focused on logging in and loading the IPTV catalog." TextWrapping="WrapWholeWords" />
-                        <TextBlock Text="After loading, switch to Browse for card-based navigation or Search for the current searchable list experience." TextWrapping="WrapWholeWords" />
+                        <TextBlock Text="Catalog" FontSize="22" FontWeight="SemiBold" />
+                        <TextBlock Text="Choose Refresh API to sign in and load your channels, movies, and series. Each request can take up to 90 seconds." TextWrapping="WrapWholeWords" />
+                        <TextBlock Text="Once the catalog is ready, open Browse or Search to start watching." TextWrapping="WrapWholeWords" />
                         <TextBlock x:Name="LoadedSummaryTextBlock"
                                    Text="No catalog loaded yet."
                                    Foreground="{StaticResource AccentBrush}"

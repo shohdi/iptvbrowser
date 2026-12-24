@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -29,6 +28,8 @@ namespace IptvXbox.App.Services
         private List<CatalogItem> _allItems = new List<CatalogItem>();
         private string _statusMessage = "Ready. Load a local file or refresh from the API.";
         private bool _isCatalogLoaded;
+        private bool _initialLoadAttempted;
+        private CancellationTokenSource _loadCancellation;
 
         public static AppSession Current { get; } = new AppSession();
 
@@ -80,6 +81,8 @@ namespace IptvXbox.App.Services
 
         public bool HasCredentials => Connection.IsComplete;
 
+        public bool IsLoading => _loadCancellation != null;
+
         private AppSession()
         {
             LoadSavedConnectionSettings();
@@ -96,77 +99,112 @@ namespace IptvXbox.App.Services
             };
         }
 
-        public bool TryUpdateConnection(string server, string username, string password, out string errorMessage)
+        private void SaveConnection(ConnectionSettings connection)
         {
-            string cleanServer = (server ?? string.Empty).Trim();
-            string cleanUsername = (username ?? string.Empty).Trim();
-            string cleanPassword = password ?? string.Empty;
-
-            _localSettings.Values[ServerSettingKey] = cleanServer;
-            _localSettings.Values[UsernameSettingKey] = cleanUsername;
-            _localSettings.Values[PasswordSettingKey] = cleanPassword;
-
-            Connection = new ConnectionSettings
-            {
-                Server = cleanServer,
-                Username = cleanUsername,
-                Password = cleanPassword
-            };
-
-            if (string.IsNullOrWhiteSpace(cleanServer) || string.IsNullOrWhiteSpace(cleanUsername) || string.IsNullOrWhiteSpace(cleanPassword))
-            {
-                errorMessage = "Enter server, username, and password first.";
-                StatusMessage = errorMessage;
-                return false;
-            }
-
-            errorMessage = string.Empty;
-            return true;
+            _localSettings.Values[ServerSettingKey] = connection.Server;
+            _localSettings.Values[UsernameSettingKey] = connection.Username;
+            _localSettings.Values[PasswordSettingKey] = connection.Password;
+            Connection = connection;
         }
 
-        public async Task LoadInitialLocalDataAsync()
+        public Task LoadInitialLocalDataAsync()
         {
-            if (IsCatalogLoaded)
+            if (_initialLoadAttempted || IsCatalogLoaded || IsLoading)
+            {
+                return Task.CompletedTask;
+            }
+
+            _initialLoadAttempted = true;
+            return LoadCatalogAsync(Connection, fromFile: true, initial: true);
+        }
+
+        public void CancelLoad()
+        {
+            if (IsLoading)
+            {
+                StatusMessage = "Canceling…";
+                _loadCancellation.Cancel();
+            }
+        }
+
+        public async Task LoadCatalogAsync(ConnectionSettings connection, bool fromFile, bool initial = false)
+        {
+            if (IsLoading)
             {
                 return;
             }
 
+            if (!fromFile && !connection.IsComplete)
+            {
+                StatusMessage = "Enter server, username, and password first.";
+                return;
+            }
+
+            _loadCancellation = new CancellationTokenSource();
+            CancellationToken token = _loadCancellation.Token;
+            OnPropertyChanged(nameof(IsLoading));
             try
             {
-                StorageFile localFile = await StorageFile.GetFileFromPathAsync(Path.Combine(Package.Current.InstalledLocation.Path, "channels.json"));
-                await LoadCatalogFromFileAsync(localFile);
+                CatalogResponse response;
+                if (fromFile)
+                {
+                    var file = await Package.Current.InstalledLocation.TryGetItemAsync("channels.json") as StorageFile;
+                    if (file == null)
+                    {
+                        if (!initial)
+                        {
+                            StatusMessage = "This installation does not include channels.json. Use Refresh API instead.";
+                        }
+                        return;
+                    }
+
+                    StatusMessage = "Loading channels.json…";
+                    string json = await FileIO.ReadTextAsync(file);
+                    response = await Task.Run(() => JsonConvert.DeserializeObject<CatalogResponse>(json), token);
+                }
+                else
+                {
+                    response = await _providerClient.FetchCatalogAsync(
+                        connection.Server, connection.Username, connection.Password, token,
+                        message => StatusMessage = message);
+                }
+
+                StatusMessage = "Preparing the catalog for Browse and Search…";
+                var items = await Task.Run(() => CatalogBuilder.Build(response, token), token);
+                token.ThrowIfCancellationRequested();
+
+                // A failed refresh must leave the previous catalog and its playback credentials together.
+                if (!initial)
+                {
+                    SaveConnection(connection);
+                }
+                _seriesCache.Clear();
+                Catalog = response;
+                _allItems = items;
+                IsCatalogLoaded = items.Count > 0;
+                OnPropertyChanged(nameof(AllItems));
+                StatusMessage = $"Loaded {items.Count:N0} items from {(fromFile ? "channels.json" : "the API")}.";
             }
-            catch
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                StatusMessage = "Ready. Load a local file or refresh from the API.";
+                StatusMessage = "Loading canceled. You can try again.";
             }
-        }
-
-        public async Task RefreshFromApiAsync(CancellationToken cancellationToken)
-        {
-            if (!HasCredentials)
+            catch (Exception ex) when (ex is ProviderException || ex is TimeoutException)
             {
-                throw new InvalidOperationException("Enter server, username, and password first.");
+                StatusMessage = ex.Message;
             }
-
-            StatusMessage = "Refreshing from IPTV API...";
-            CatalogResponse response = await _providerClient.FetchCatalogAsync(
-                Connection.Server,
-                Connection.Username,
-                Connection.Password,
-                cancellationToken);
-
-            await SetCatalogAsync(response);
-            StatusMessage = $"Loaded {_allItems.Count:N0} items from the API.";
-        }
-
-        public async Task LoadCatalogFromFileAsync(StorageFile file)
-        {
-            StatusMessage = "Loading channels.json...";
-            string json = await FileIO.ReadTextAsync(file);
-            var response = JsonConvert.DeserializeObject<CatalogResponse>(json) ?? new CatalogResponse();
-            await SetCatalogAsync(response);
-            StatusMessage = $"Loaded {_allItems.Count:N0} items from channels.json.";
+            catch (Exception)
+            {
+                StatusMessage = fromFile
+                    ? "Unable to load channels.json. Check that the file contains a valid catalog."
+                    : "Could not load the IPTV catalog. Check your server settings and try again.";
+            }
+            finally
+            {
+                _loadCancellation.Dispose();
+                _loadCancellation = null;
+                OnPropertyChanged(nameof(IsLoading));
+            }
         }
 
         public IReadOnlyList<AlphaGroup> FilterItems(string query, string selectedType, string sortMode)
@@ -289,15 +327,6 @@ namespace IptvXbox.App.Services
             }
 
             return response;
-        }
-
-        private async Task SetCatalogAsync(CatalogResponse response)
-        {
-            _seriesCache.Clear();
-            Catalog = response ?? new CatalogResponse();
-            _allItems = await Task.Run(() => CatalogBuilder.Build(Catalog));
-            IsCatalogLoaded = _allItems.Count > 0;
-            OnPropertyChanged(nameof(AllItems));
         }
 
         private void OnPropertyChanged([CallerMemberName] string propertyName = null)

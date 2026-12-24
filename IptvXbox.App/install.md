@@ -5,7 +5,7 @@ Use a signed **Release | x64** sideload bundle for Windows and Xbox Developer Mo
 ## Before each package build
 
 - Install Visual Studio 2022 with UWP development tools and Windows SDK **10.0.22621.0**.
-- After saving your code changes, increase the `Identity Version` in [Package.appxmanifest](Package.appxmanifest). The current package is **1.0.3.0**. Use **1.0.4.0** for the next package if that is higher than the version already installed. Keep the package name and publisher unchanged so the new package can update the existing app.
+- For each new release, increase the `Identity Version` in [Package.appxmanifest](Package.appxmanifest) above the version already installed. Keep the package name and publisher unchanged so the new package can update the existing app.
 - Use a code-signing certificate with a private key whose subject matches the manifest's `Publisher`. Reuse your existing signing certificate when possible.
 
 ## Create the package in Visual Studio
@@ -52,10 +52,10 @@ Use the `AppPackages\IptvXbox.App_<version>_Test` folder from the successful bui
 
 ## Install on Windows
 
-Run the generated installer from the project folder in **Windows PowerShell**. Replace the version in the path after each new build. The installer adds the required frameworks and can prompt for administrator approval to trust the signing certificate on first install.
+If you have the ZIP, extract it first. Open **Windows PowerShell** in the extracted folder containing `Install.ps1`. The installer adds the required frameworks and can prompt for administrator approval to trust the signing certificate on first install.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File '.\AppPackages\IptvXbox.App_1.0.3.0_Test\Install.ps1'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install.ps1
 Get-AppxPackage -Name 'shohdi.Shohdi.Iptv' | Select-Object Name, Version, InstallLocation
 ```
 

@@ -11,7 +11,14 @@ This repository now includes a native C# UWP app in `IptvXbox.App` that:
 
 ## Project notes
 
+- [Build or install the signed x64 package](IptvXbox.App/install.md).
 - Open `IptvXbox.sln` in Visual Studio 2022.
 - Set `IptvXbox.App` as the startup project.
 - For desktop testing, run on `Local Machine`.
 - For Xbox, switch the target device to `Remote Machine` and deploy to your Xbox in Developer Mode.
+
+## Login and troubleshooting
+
+Enter the Xtream server address including the scheme and port, then choose **Refresh API**. The app checks the account before downloading each catalog section. Each request has a 90-second timeout. **Cancel** stops the refresh. If the refresh fails, the last successfully loaded catalog and its connection stay available.
+
+To run the offline provider tests with the .NET 9 SDK, use `dotnet run --project tests/ProviderTests.csproj` from the repository root. The tests use a simulated provider and require no IPTV account.
