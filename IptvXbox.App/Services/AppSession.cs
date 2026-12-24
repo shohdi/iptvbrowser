@@ -1,9 +1,9 @@
 using IptvXbox.App.Models;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -26,9 +26,9 @@ namespace IptvXbox.App.Services
         private ConnectionSettings _connection = new ConnectionSettings();
         private CatalogResponse _catalog = new CatalogResponse();
         private List<CatalogItem> _allItems = new List<CatalogItem>();
-        private string _statusMessage = "Ready. Load a local file or refresh from the API.";
+        private string _statusMessage = "Choose Refresh API to sign in and save your catalog.";
         private bool _isCatalogLoaded;
-        private bool _initialLoadAttempted;
+        private Task _initialLoad;
         private CancellationTokenSource _loadCancellation;
 
         public static AppSession Current { get; } = new AppSession();
@@ -107,15 +107,22 @@ namespace IptvXbox.App.Services
             Connection = connection;
         }
 
+        private static string GetCatalogFolder(ConnectionSettings connection)
+        {
+            string profile = WatchHistory.GetProfileKey(connection);
+            return profile == null ? null : Path.Combine(ApplicationData.Current.LocalFolder.Path, "Catalogs", profile);
+        }
+
         public Task LoadInitialLocalDataAsync()
         {
-            if (_initialLoadAttempted || IsCatalogLoaded || IsLoading)
+            if (_initialLoad == null)
             {
-                return Task.CompletedTask;
+                _initialLoad = IsCatalogLoaded || IsLoading
+                    ? Task.CompletedTask
+                    : LoadCatalogAsync(Connection, fromFile: true);
             }
 
-            _initialLoadAttempted = true;
-            return LoadCatalogAsync(Connection, fromFile: true, initial: true);
+            return _initialLoad;
         }
 
         public void CancelLoad()
@@ -127,7 +134,7 @@ namespace IptvXbox.App.Services
             }
         }
 
-        public async Task LoadCatalogAsync(ConnectionSettings connection, bool fromFile, bool initial = false)
+        public async Task LoadCatalogAsync(ConnectionSettings connection, bool fromFile)
         {
             if (IsLoading)
             {
@@ -145,22 +152,22 @@ namespace IptvXbox.App.Services
             OnPropertyChanged(nameof(IsLoading));
             try
             {
+                string folder = GetCatalogFolder(connection);
                 CatalogResponse response;
                 if (fromFile)
                 {
-                    var file = await Package.Current.InstalledLocation.TryGetItemAsync("channels.json") as StorageFile;
-                    if (file == null)
+                    StatusMessage = "Loading saved channels.json…";
+                    string installedFolder = Package.Current.InstalledLocation.Path;
+                    response = await Task.Run(() =>
                     {
-                        if (!initial)
-                        {
-                            StatusMessage = "This installation does not include channels.json. Use Refresh API instead.";
-                        }
+                        var saved = folder == null ? null : CatalogCache.Load(folder, token);
+                        return saved ?? CatalogCache.Load(installedFolder, token);
+                    }, token);
+                    if (response == null)
+                    {
+                        StatusMessage = "No saved catalog yet. Choose Refresh API to download one.";
                         return;
                     }
-
-                    StatusMessage = "Loading channels.json…";
-                    string json = await FileIO.ReadTextAsync(file);
-                    response = await Task.Run(() => JsonConvert.DeserializeObject<CatalogResponse>(json), token);
                 }
                 else
                 {
@@ -173,9 +180,22 @@ namespace IptvXbox.App.Services
                 var items = await Task.Run(() => CatalogBuilder.Build(response, token), token);
                 token.ThrowIfCancellationRequested();
 
-                // A failed refresh must leave the previous catalog and its playback credentials together.
-                if (!initial)
+                string summary = $"Loaded {items.Count:N0} items from channels.json on this device.";
+                if (!fromFile)
                 {
+                    StatusMessage = "Saving channels.json for next time…";
+                    try
+                    {
+                        await Task.Run(() => CatalogCache.Save(folder, response, token), token);
+                        summary = $"Loaded {items.Count:N0} items and saved channels.json on this device.";
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        summary = $"Loaded {items.Count:N0} items, but could not save channels.json. Check available storage and refresh again.";
+                    }
+
+                    // Only a completed API refresh can change the active playback credentials.
                     SaveConnection(connection);
                 }
                 _seriesCache.Clear();
@@ -183,7 +203,7 @@ namespace IptvXbox.App.Services
                 _allItems = items;
                 IsCatalogLoaded = items.Count > 0;
                 OnPropertyChanged(nameof(AllItems));
-                StatusMessage = $"Loaded {items.Count:N0} items from {(fromFile ? "channels.json" : "the API")}.";
+                StatusMessage = summary;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -196,7 +216,7 @@ namespace IptvXbox.App.Services
             catch (Exception)
             {
                 StatusMessage = fromFile
-                    ? "Unable to load channels.json. Check that the file contains a valid catalog."
+                    ? "Unable to load channels.json. Choose Refresh API to download a new catalog."
                     : "Could not load the IPTV catalog. Check your server settings and try again.";
             }
             finally

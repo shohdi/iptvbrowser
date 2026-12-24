@@ -52,8 +52,8 @@
                         CornerRadius="20">
                     <StackPanel Spacing="16">
                         <TextBlock Text="Catalog" FontSize="22" FontWeight="SemiBold" />
-                        <TextBlock Text="Choose Refresh API to sign in and load your channels, movies, and series. Each request can take up to 90 seconds." TextWrapping="WrapWholeWords" />
-                        <TextBlock Text="Once the catalog is ready, open Browse or Search to start watching." TextWrapping="WrapWholeWords" />
+                        <TextBlock Text="Your saved catalog opens automatically, even when you’re offline. Choose Refresh API when you want to update it." TextWrapping="WrapWholeWords" />
+                        <TextBlock Text="Streaming and loading episode details require a connection. Each API request can take up to 90 seconds." TextWrapping="WrapWholeWords" />
                         <TextBlock x:Name="LoadedSummaryTextBlock"
                                    Text="No catalog loaded yet."
                                    Foreground="{StaticResource AccentBrush}"

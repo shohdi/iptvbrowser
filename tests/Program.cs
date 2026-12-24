@@ -1,4 +1,5 @@
 // Run from the repository root with dotnet run --project tests/ProviderTests.csproj
+using IptvXbox.App.Models;
 using IptvXbox.App.Services;
 using Newtonsoft.Json;
 using System.Collections.Concurrent;
@@ -44,7 +45,56 @@ using (var cancel = new CancellationTokenSource())
     await ExpectFailure<OperationCanceledException>(Unreachable(), "", cancel);
 }
 await Task.WhenAll(RecoverFromDisconnects(), ExpectFailure<TimeoutException>(Unreachable(), "timed out", expectRetries: true));
-Console.WriteLine("Provider login, catalog, errors, retries, timeout and cancellation checks passed.");
+VerifyCatalogCache();
+Console.WriteLine("Provider login, catalog, cache, errors, retries, timeout and cancellation checks passed.");
+
+static void VerifyCatalogCache()
+{
+    var temp = Directory.CreateTempSubdirectory("IptvCacheTests-");
+    try
+    {
+        string folder = temp.FullName;
+        string file = Path.Combine(folder, "channels.json");
+        Check(CatalogCache.Load(folder, default) == null, "Missing cache should return null");
+        var catalog = new CatalogResponse
+        {
+            LiveCategories = [new() { CategoryId = "1", CategoryName = "أخبار" }],
+            Live = [new() { CategoryId = "1", StreamId = 11, Name = "News" }],
+            VodCategories = [new() { CategoryId = "2", CategoryName = "Movies" }],
+            Movies = [new() { CategoryId = "2", StreamId = 22, ContainerExtension = "mkv" }],
+            SeriesCategories = [new() { CategoryId = "3", CategoryName = "Series" }],
+            Series = [new() { CategoryId = "3", SeriesId = 33, Plot = "Episode one" }]
+        };
+        string expected = JsonConvert.SerializeObject(catalog);
+        CatalogCache.Save(folder, catalog, default);
+        Check(File.Exists(file) && JsonConvert.SerializeObject(CatalogCache.Load(folder, default)) == expected,
+            "Cached categories or items changed during round trip");
+
+        var updated = new CatalogResponse { Live = [new() { StreamId = 44, Name = "Updated" }] };
+        CatalogCache.Save(folder, updated, default);
+        expected = JsonConvert.SerializeObject(updated);
+        Check(JsonConvert.SerializeObject(CatalogCache.Load(folder, default)) == expected, "Cache was not replaced");
+        try
+        {
+            CatalogCache.Save(folder, catalog, new CancellationToken(canceled: true));
+            throw new Exception("Expected canceled cache save");
+        }
+        catch (OperationCanceledException) { }
+        Check(JsonConvert.SerializeObject(CatalogCache.Load(folder, default)) == expected, "Canceled save damaged cache");
+
+        File.WriteAllText(file, "{broken");
+        try
+        {
+            CatalogCache.Load(folder, default);
+            throw new Exception("Malformed cache was accepted");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException) { }
+    }
+    finally
+    {
+        temp.Delete(recursive: true);
+    }
+}
 
 static FakeProvider Unreachable() => new(null)
 {

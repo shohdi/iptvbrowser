@@ -8,6 +8,7 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="System.Net.Http.WinHttpHandler" Version="6.0.1" />
     <Compile Include="../IptvXbox.App/Services/IptvProviderClient.cs" Link="IptvProviderClient.cs" />
+    <Compile Include="../IptvXbox.App/Services/CatalogCache.cs" Link="CatalogCache.cs" />
     <Compile Include="../IptvXbox.App/Models/CatalogItem.cs;../IptvXbox.App/Models/CatalogResponse.cs;../IptvXbox.App/Models/CategoryItem.cs;../IptvXbox.App/Models/StreamItems.cs" Link="Models/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

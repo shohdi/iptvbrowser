@@ -38,9 +38,12 @@ namespace IptvXbox.App
             _playback = new BuiltinPlayback();
             PlayerElement.SetMediaPlayer(_playback.Player);
             _isViewReady = true;
-            _session.PropertyChanged += Session_PropertyChanged;
             await _session.LoadInitialLocalDataAsync();
-            await ApplyFiltersAsync();
+            if (_isViewReady)
+            {
+                _session.PropertyChanged += Session_PropertyChanged;
+                await ApplyFiltersAsync();
+            }
         }
 
         private void SearchPage_Unloaded(object sender, RoutedEventArgs e)
@@ -61,9 +64,7 @@ namespace IptvXbox.App
                 return;
             }
 
-            if (e.PropertyName == nameof(AppSession.AllItems) ||
-                e.PropertyName == nameof(AppSession.StatusMessage) ||
-                e.PropertyName == nameof(AppSession.IsCatalogLoaded))
+            if (e.PropertyName == nameof(AppSession.AllItems))
             {
                 _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, async () => await ApplyFiltersAsync());
             }
@@ -104,6 +105,11 @@ namespace IptvXbox.App
 
                 await Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
                 {
+                    if (!_isViewReady || token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
                     GroupedItems.Clear();
                     foreach (AlphaGroup group in filtered)
                     {

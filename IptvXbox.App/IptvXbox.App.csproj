@@ -156,6 +156,7 @@
     <Compile Include="Services\AppSession.cs" />
     <Compile Include="Services\BuiltinPlayback.cs" />
     <Compile Include="Services\CatalogBuilder.cs" />
+    <Compile Include="Services\CatalogCache.cs" />
     <Compile Include="Services\IptvProviderClient.cs" />
     <Compile Include="Services\WatchHistory.cs" />
     <Compile Include="VlcFullscreenPage.xaml.cs">

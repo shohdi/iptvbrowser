@@ -75,7 +75,7 @@ namespace IptvXbox.App
 
         private async void LoadLocalFileButton_Click(object sender, RoutedEventArgs e)
         {
-            await _session.LoadCatalogAsync(ReadConnection(), fromFile: true);
+            await _session.LoadCatalogAsync(_session.Connection, fromFile: true);
         }
 
         private void UpdateStatus()

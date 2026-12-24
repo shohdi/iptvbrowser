@@ -37,10 +37,10 @@ namespace IptvXbox.App
             _isViewReady = true;
             _playback = new BuiltinPlayback();
             PlayerElement.SetMediaPlayer(_playback.Player);
-            _session.PropertyChanged += Session_PropertyChanged;
             await _session.LoadInitialLocalDataAsync();
             if (_isViewReady)
             {
+                _session.PropertyChanged += Session_PropertyChanged;
                 LoadCurrentNode(resetHistory: true);
             }
         }
